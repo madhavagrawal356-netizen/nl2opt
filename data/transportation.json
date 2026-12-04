@@ -1,0 +1,66 @@
+{
+  "name": "Two-plant transportation",
+  "problem_type": "LP",
+  "sets": [
+    {"name": "plants", "elements": ["P1", "P2"]},
+    {"name": "warehouses", "elements": ["W1", "W2"]}
+  ],
+  "parameters": [
+    {
+      "name": "capacity", "index_sets": ["plants"],
+      "values": [{"indices": ["P1"], "value": 500}, {"indices": ["P2"], "value": 700}]
+    },
+    {
+      "name": "demand", "index_sets": ["warehouses"],
+      "values": [{"indices": ["W1"], "value": 400}, {"indices": ["W2"], "value": 600}]
+    },
+    {
+      "name": "shipping_cost", "index_sets": ["plants", "warehouses"],
+      "values": [
+        {"indices": ["P1", "W1"], "value": 4}, {"indices": ["P1", "W2"], "value": 6},
+        {"indices": ["P2", "W1"], "value": 5}, {"indices": ["P2", "W2"], "value": 3}
+      ]
+    }
+  ],
+  "variables": [
+    {"name": "shipment", "index_sets": ["plants", "warehouses"], "domain": "nonnegative_real"}
+  ],
+  "objective": {
+    "sense": "minimize",
+    "expression": {
+      "type": "sum", "index_set": "plants", "index": "p",
+      "expression": {
+        "type": "sum", "index_set": "warehouses", "index": "w",
+        "expression": {
+          "type": "binary", "operator": "*",
+          "left": {"type": "parameter", "name": "shipping_cost", "indices": ["p", "w"]},
+          "right": {"type": "variable", "name": "shipment", "indices": ["p", "w"]}
+        }
+      }
+    }
+  },
+  "constraints": [
+    {
+      "name": "capacity_limit", "index_sets": ["plants"], "indices": ["p"],
+      "expression": {
+        "type": "comparison", "operator": "<=",
+        "left": {
+          "type": "sum", "index_set": "warehouses", "index": "w",
+          "expression": {"type": "variable", "name": "shipment", "indices": ["p", "w"]}
+        },
+        "right": {"type": "parameter", "name": "capacity", "indices": ["p"]}
+      }
+    },
+    {
+      "name": "fulfill_demand", "index_sets": ["warehouses"], "indices": ["w"],
+      "expression": {
+        "type": "comparison", "operator": ">=",
+        "left": {
+          "type": "sum", "index_set": "plants", "index": "p",
+          "expression": {"type": "variable", "name": "shipment", "indices": ["p", "w"]}
+        },
+        "right": {"type": "parameter", "name": "demand", "indices": ["w"]}
+      }
+    }
+  ]
+}

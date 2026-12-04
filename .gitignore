@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+.venv*/
+venv/
+.vscode/
+.benchmarks/
+.nl2opt-data/
+.ollama/
+*.gguf
+*.safetensors
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+chroma_db/

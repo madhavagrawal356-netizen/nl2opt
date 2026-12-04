@@ -1,0 +1,46 @@
+{
+  "name": "Minimum-cost crew pairing",
+  "problem_type": "MILP",
+  "sets": [
+    {"name": "pairings", "data_source": "pairing_costs", "data_column": "pairing_id"},
+    {"name": "flights", "data_source": "pairing_flights", "data_column": "flight_id"}
+  ],
+  "parameters": [
+    {"name": "cost", "index_sets": ["pairings"], "data_source": "pairing_costs", "data_columns": ["pairing_id", "cost"]}
+  ],
+  "variables": [
+    {"name": "selected", "index_sets": ["pairings"], "domain": "binary"}
+  ],
+  "relations": [
+    {"name": "covers", "index_sets": ["pairings", "flights"], "data_source": "pairing_flights", "data_columns": ["pairing_id", "flight_id"]}
+  ],
+  "data_sources": [
+    {"name": "pairing_costs", "path": "../src/pairing_costs.csv", "format": "csv"},
+    {"name": "pairing_flights", "path": "../src/pairing_flights.csv", "format": "csv"}
+  ],
+  "objective": {
+    "sense": "minimize",
+    "expression": {
+      "type": "sum", "index_set": "pairings", "index": "p",
+      "expression": {
+        "type": "binary", "operator": "*",
+        "left": {"type": "parameter", "name": "cost", "indices": ["p"]},
+        "right": {"type": "variable", "name": "selected", "indices": ["p"]}
+      }
+    }
+  },
+  "constraints": [
+    {
+      "name": "flight_coverage", "index_sets": ["flights"], "indices": ["f"],
+      "expression": {
+        "type": "comparison", "operator": "=",
+        "left": {
+          "type": "sum", "index_set": "pairings", "index": "p",
+          "relation_filter": {"relation": "covers", "indices": ["p", "f"]},
+          "expression": {"type": "variable", "name": "selected", "indices": ["p"]}
+        },
+        "right": {"type": "constant", "value": 1}
+      }
+    }
+  ]
+}
