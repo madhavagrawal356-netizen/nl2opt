@@ -12,6 +12,7 @@ from pyomo import environ as pyo
 
 from .__main__ import portable_formulation
 from .parser import ClarificationRequired, OLLAMA_REQUEST_TIMEOUT, generate_with_model, select_model
+from .scalar_tables import benchmark_scalar_sources
 from .solver import solve_model
 
 
@@ -76,12 +77,15 @@ def evaluate(path, *, model_name, time_limit, request_timeout, output_dir):
         instance = json.loads(path.read_text(encoding="utf-8-sig"))
         record["reference"] = instance.get("optimal_value")
         description, paths, context = instance_inputs(path.parent, instance)
+        key_value_paths = benchmark_scalar_sources(paths, instance.get("parameters", {}))
+        paths = {name: source for name, source in paths.items() if name not in key_value_paths}
 
         stage = "formulation"
         problem, model = generate_with_model(
             description, paths=paths, context=context,
             model_name=model_name, request_timeout=request_timeout,
             prepared_dir=output_dir / ".nl2opt-data",
+            key_value_paths=key_value_paths,
         )
         record["formulation_seconds"] = round(monotonic() - started, 3)
         record["formulation"] = portable_formulation(problem, output_dir)

@@ -8,6 +8,7 @@ from unittest.mock import patch
 from src.compiler import PyomoCompiler
 from src.formulation_examples import FORMULATION_EXAMPLES
 from src.parser import (
+    MODELING_PLAN_PROMPT,
     SYSTEM_PROMPT,
     ClarificationRequired,
     OLLAMA_REQUEST_TIMEOUT,
@@ -175,14 +176,25 @@ class OptimizationWorkflowTest(unittest.TestCase):
             connection = http.return_value
             response = connection.getresponse.return_value
             response.status = 200
-            response.read.return_value = json.dumps({
-                "message": {"content": "<think>Scratch work.</think>\n" + json.dumps(draft)},
-            }).encode()
+            scalar_file = Path(temp) / "scalar-inputs.csv"
+            scalar_file.write_text("limit,2.5\n", encoding="utf-8")
+            plan = {"variables": ["x: scalar nonnegative integer"], "objective": "Maximize x",
+                    "constraints": ["x <= capacity"]}
+            response.read.side_effect = [
+                json.dumps({"message": {"content": "<think>Scratch work.</think>\n" + json.dumps(item)}}).encode()
+                for item in (plan, draft)
+            ]
             _, model = generate_with_model(
                 description, paths={"limits": path}, context=context, model_name="deepseek-r1:7b",
+                key_value_paths={"settings": scalar_file},
             )
 
-            http.assert_called_once_with("127.0.0.1", 11434, timeout=OLLAMA_REQUEST_TIMEOUT)
+            self.assertEqual(http.call_count, 2)
+            self.assertEqual(http.call_args.args, ("127.0.0.1", 11434))
+            self.assertEqual(http.call_args.kwargs, {"timeout": OLLAMA_REQUEST_TIMEOUT})
+            planning = json.loads(connection.request.call_args_list[0].args[2])["messages"]
+            self.assertEqual(planning[0], {"role": "system", "content": MODELING_PLAN_PROMPT})
+            self.assertEqual(json.loads(planning[1]["content"])["scalar_inputs"], {"settings": {"limit": 2.5}})
             method, route, body, headers = connection.request.call_args.args
             self.assertEqual((method, route), ("POST", "/api/chat"))
             self.assertNotIn("Authorization", headers)
@@ -199,10 +211,12 @@ class OptimizationWorkflowTest(unittest.TestCase):
                 }],
                 "formulation_examples": FORMULATION_EXAMPLES,
                 "formulation_schema": OptimizationProblem.model_json_schema(),
+                "modeling_plan": plan,
+                "scalar_inputs": {"settings": {"limit": 2.5}},
             })
             self.assertNotIn("private-row-value", user["content"])
             self.assertNotIn(path.name, user["content"])
-            connection.close.assert_called_once()
+            self.assertEqual(connection.close.call_count, 2)
         self.assertEqual(solve_model(model)["objective"], 2.0)
 
     def test_parser_resolves_only_catalogued_data_and_preserves_csv_labels(self):

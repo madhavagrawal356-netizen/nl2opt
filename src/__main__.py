@@ -44,6 +44,10 @@ def main(argv=None):
     description.add_argument("--text", help="Problem description.")
     description.add_argument("--file", help="UTF-8 problem description file, or - for stdin.")
     formulate.add_argument("--data", action="append", default=[], metavar="NAME=PATH")
+    formulate.add_argument(
+        "--key-value", action="append", default=[], metavar="NAME=PATH",
+        help="Headerless CSV of scalar key,value pairs.",
+    )
     formulate.add_argument("--context", type=Path, help="Optional UTF-8 reference text.")
     formulate.add_argument("--model", help="Local Ollama model tag; overrides OLLAMA_MODEL.")
     formulate.add_argument("--request-timeout", type=float, metavar="SECONDS", help="Model request timeout.")
@@ -68,6 +72,7 @@ def main(argv=None):
             if args.time_limit is not None and not args.solve:
                 raise ValueError("--time-limit requires --solve when formulating a problem.")
             paths = parse_data_flags(args.data)
+            key_value_paths = parse_data_flags(args.key_value)
             if args.text is not None:
                 description_text = args.text
             elif args.file == "-":
@@ -84,6 +89,7 @@ def main(argv=None):
                     model_name=args.model,
                     request_timeout=args.request_timeout,
                     prepared_dir=base_dir / ".nl2opt-data",
+                    key_value_paths=key_value_paths,
                 )
             except ClarificationRequired as error:
                 print(json.dumps({"clarification": str(error)}, indent=2))

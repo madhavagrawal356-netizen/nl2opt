@@ -37,6 +37,7 @@ ollama pull qwen2.5-coder:7b
 - To choose another installed local model, use `--model deepseek-r1:7b` or set the `OLLAMA_MODEL` environment variable. Start with a 7B model; larger variants require more memory and can generate more slowly. Adjust `--request-timeout` if needed on CPU.
 - Use `--file problem.txt` or `--file -` instead of `--text` for longer or piped descriptions.
 - Use `--data NAME=PATH` for each CSV or JSON table and refer to those names in your problem. The model receives a catalog of file labels and columns, not the table rows. The compiler reads the tables locally.
+- Use `--key-value NAME=PATH` for a headerless CSV of numeric scalar inputs (one `key,value` pair per line). The local model receives the named values, including the first row, and can use needed scalars inline. It drafts the objective, variables, and constraint scopes before producing the formulation JSON.
 - For a wide matrix, describe which headers represent index values (for example, agent IDs). The model proposes a mapping and Python validates it and reshapes the table, without modifying the original. A saved formulation may reference generated CSVs in `.nl2opt-data` beside it; keep those files with the formulation when moving it.
 - Use `--context notes.txt` to include optional reference text in the local prompt.
 - Add `--solve` to return both the generated formulation and its solution in one call. An under-specified or unsupported prompt can return a clarification instead.
