@@ -53,6 +53,9 @@ def main(argv=None):
     formulate.add_argument("--request-timeout", type=float, metavar="SECONDS", help="Model request timeout.")
     formulate.add_argument("--output", type=Path, help="Save the formulation JSON.")
     formulate.add_argument("--solve", action="store_true", help="Also solve the generated formulation.")
+    review = formulate.add_mutually_exclusive_group()
+    review.add_argument("--review-objective", action="store_true", help="Check and, if needed, repair the objective.")
+    review.add_argument("--review-formulation", action="store_true", help="Diagnose and review the full formulation.")
     formulate.add_argument("--time-limit", type=float, metavar="SECONDS", help="Solver time limit with --solve.")
 
     args = parser.parse_args(argv)
@@ -90,6 +93,11 @@ def main(argv=None):
                     request_timeout=args.request_timeout,
                     prepared_dir=base_dir / ".nl2opt-data",
                     key_value_paths=key_value_paths,
+                    review_objective=args.review_objective,
+                    review_formulation=args.review_formulation,
+                    on_discrepancies=lambda findings: print(
+                        "Formulation review requested a revision: " + json.dumps(findings), file=sys.stderr,
+                    ),
                 )
             except ClarificationRequired as error:
                 print(json.dumps({"clarification": str(error)}, indent=2))

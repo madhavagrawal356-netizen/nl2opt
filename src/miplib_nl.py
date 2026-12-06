@@ -11,6 +11,8 @@ from time import monotonic
 from pyomo import environ as pyo
 
 from .__main__ import portable_formulation
+from .formulation_review import FormulationReviewError
+from .objective_review import ObjectiveReviewError
 from .parser import ClarificationRequired, OLLAMA_REQUEST_TIMEOUT, generate_with_model, select_model
 from .scalar_tables import benchmark_scalar_sources
 from .solver import solve_model
@@ -69,7 +71,8 @@ def compare_result(reference, solution):
     return ("objective_match" if match else "objective_mismatch"), error
 
 
-def evaluate(path, *, model_name, time_limit, request_timeout, output_dir):
+def evaluate(path, *, model_name, time_limit, request_timeout, output_dir,
+             review_objective=False, review_formulation=False):
     started = monotonic()
     record = {"instance": path.parent.name}
     stage = "input"
@@ -86,6 +89,9 @@ def evaluate(path, *, model_name, time_limit, request_timeout, output_dir):
             model_name=model_name, request_timeout=request_timeout,
             prepared_dir=output_dir / ".nl2opt-data",
             key_value_paths=key_value_paths,
+            review_objective=review_objective,
+            review_formulation=review_formulation,
+            on_discrepancies=lambda findings: record.update(review_findings=findings),
         )
         record["formulation_seconds"] = round(monotonic() - started, 3)
         record["formulation"] = portable_formulation(problem, output_dir)
@@ -107,6 +113,10 @@ def evaluate(path, *, model_name, time_limit, request_timeout, output_dir):
         )
     except ClarificationRequired as error:
         record.update(result="clarification", detail=str(error))
+    except ObjectiveReviewError as error:
+        record.update(result="objective_review_rejected", detail=str(error))
+    except FormulationReviewError as error:
+        record.update(result="formulation_review_rejected", detail=str(error))
     except Exception as error:
         result = f"{stage}_error"
         if stage == "formulation" and isinstance(error, RuntimeError):
@@ -124,6 +134,9 @@ def main(argv=None):
     selection.add_argument("--instances", nargs="+", help="Benchmark folder names to evaluate.")
     selection.add_argument("--all", action="store_true", help="Evaluate every available instance.")
     parser.add_argument("--model", help="Local Ollama model tag; overrides OLLAMA_MODEL.")
+    review = parser.add_mutually_exclusive_group()
+    review.add_argument("--review-objective", action="store_true", help="Check and, if needed, repair the objective.")
+    review.add_argument("--review-formulation", action="store_true", help="Diagnose and review the full formulation.")
     parser.add_argument("--time-limit", type=float, default=60, help="HiGHS seconds per instance (default 60).")
     parser.add_argument(
         "--request-timeout", type=float, default=OLLAMA_REQUEST_TIMEOUT,
@@ -156,6 +169,8 @@ def main(argv=None):
         "dataset_revision": args.dataset_revision,
         "provider": "ollama",
         "model": model_name,
+        "review_objective": args.review_objective,
+        "review_formulation": args.review_formulation,
         "time_limit_seconds": args.time_limit,
         "request_timeout_seconds": args.request_timeout,
         "relative_tolerance": REL_TOL,
@@ -169,6 +184,8 @@ def main(argv=None):
         record = evaluate(
             available[name], model_name=model_name, time_limit=args.time_limit,
             request_timeout=args.request_timeout, output_dir=output.parent,
+            review_objective=args.review_objective,
+            review_formulation=args.review_formulation,
         )
         report["results"].append(record)
         counts[record["result"]] += 1

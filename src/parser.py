@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .compiler import FormulationStructureError, PyomoCompiler
 from .formulation_examples import FORMULATION_EXAMPLES
+from .formulation_review import FormulationReviewError, diagnose_structure, review_draft
+from .objective_review import ObjectiveClarificationRequired, review_and_repair_objective
 from .schema import DataSource, OptimizationProblem
 from .scalar_tables import read_scalar_table
 from .wide_tables import WIDE_TABLE_PROMPT, prepare_wide_tables
@@ -138,6 +140,8 @@ def generate_formulation(
     attempts: int = 3,
     modeling_plan=None,
     scalar_inputs=None,
+    review_request=None,
+    on_discrepancies=None,
 ):
     """Ask a provider for JSON, then validate and compile each proposed formulation."""
     if not description.strip():
@@ -145,21 +149,22 @@ def generate_formulation(
     if attempts < 1:
         raise ValueError("At least one formulation attempt is required.")
 
+    inputs = {
+        "problem": description,
+        "reference_context": context,
+        "data_catalog": catalog,
+        **({"modeling_plan": modeling_plan} if modeling_plan is not None else {}),
+        **({"scalar_inputs": scalar_inputs} if scalar_inputs else {}),
+    }
+    schema = OptimizationProblem.model_json_schema()
     original = json.dumps(
-        {
-            "formulation_schema": OptimizationProblem.model_json_schema(),
-            "formulation_examples": FORMULATION_EXAMPLES,
-            "problem": description,
-            "reference_context": context,
-            "data_catalog": catalog,
-            **({"modeling_plan": modeling_plan} if modeling_plan is not None else {}),
-            **({"scalar_inputs": scalar_inputs} if scalar_inputs else {}),
-        },
+        {"formulation_schema": schema, "formulation_examples": FORMULATION_EXAMPLES, **inputs},
         ensure_ascii=False, separators=(",", ":"),
     )
     advertised = {entry["name"]: entry for entry in catalog}
     prompt = original
-    for _ in range(attempts):
+    findings = []
+    for attempt in range(1, attempts + 1):
         raw = request(prompt)
         candidate = None
         compiling_external_data = False
@@ -193,11 +198,12 @@ def generate_formulation(
                 })
                 compiling_external_data = True
             model = PyomoCompiler(problem).compile()
-            return problem, model
         except ClarificationRequired:
             raise
         except (ValidationError, ValueError) as error:
             last_error = str(error)
+            if attempt == attempts:
+                break
             # Data-related compilation errors can contain local paths or row
             # values. Keep those details local rather than retrying with them.
             if isinstance(error, ValidationError):
@@ -210,14 +216,44 @@ def generate_formulation(
             else:
                 feedback = last_error
             repair = {"validation_error": feedback}
-            if raw and len(raw) <= 6000:
-                repair["previous_output"] = candidate if candidate is not None else raw
-            prompt = (
-                f"{original}\nCorrect the issues below and return the complete formulation for the "
-                "original problem. Preserve valid math and data bindings.\n"
-                + json.dumps(repair, ensure_ascii=False, separators=(",", ":"))
-            )
+        else:
+            if review_request is None:
+                return problem, model
+            # The validated JSON draft still uses catalog aliases, not resolved paths.
+            review = review_draft(inputs, candidate, findings, review_request)
+            if review.verdict == "clarify":
+                raise ClarificationRequired(review.question)
+            if review.verdict == "accept":
+                return problem, model
+            if findings or attempt == attempts:
+                details = "; ".join(f"{item.location}: {item.evidence} Suggested change: {item.change}"
+                                    for item in review.findings)
+                raise FormulationReviewError(f"Unresolved formulation discrepancies: {details}")
+            findings = [item.model_dump() for item in review.findings]
+            if on_discrepancies is not None:
+                on_discrepancies(findings)
+            repair = {}
 
+        if raw and len(raw) <= 6000:
+            repair["previous_output"] = candidate if candidate is not None else raw
+        if findings:
+            repair["formulation_discrepancies"] = findings
+        if review_request is not None and "validation_error" in repair:
+            diagnosis = diagnose_structure({**inputs, "formulation_schema": schema}, repair, review_request)
+            if diagnosis:
+                repair["validation_repair_instruction"] = diagnosis
+        prompt = (
+            f"{original}\nCorrect the issues below and return the complete formulation for the "
+            "original problem. Preserve valid math and data bindings.\n"
+            + json.dumps(repair, ensure_ascii=False, separators=(",", ":"))
+        )
+
+    if findings:
+        changes = "; ".join(f"{item['location']}: {item['change']}" for item in findings)
+        raise FormulationReviewError(
+            f"The revised draft did not pass validation after {attempts} attempts. "
+            f"Requested changes: {changes}. Last error: {last_error}"
+        )
     raise ValueError(f"No valid formulation after {attempts} attempts. Last error: {last_error}")
 
 
@@ -418,10 +454,12 @@ def _request_ollama(prompt, *, model_name, timeout, system_prompt=SYSTEM_PROMPT)
 
 def generate_with_model(
     description, *, paths, context="", model_name=None, request_timeout=None, prepared_dir=None,
-    key_value_paths=None,
+    key_value_paths=None, review_objective=False, review_formulation=False, on_discrepancies=None,
 ):
     if not description.strip():
         raise ValueError("Provide a nonempty optimization problem description.")
+    if review_objective and review_formulation:
+        raise ValueError("Choose either objective review or whole-formulation review, not both.")
     model_name = select_model(model_name)
     key_value_paths = key_value_paths or {}
     if paths.keys() & key_value_paths.keys():
@@ -444,13 +482,21 @@ def generate_with_model(
                    "For a parameter over those indices, parameter_data_columns lists its key columns "
                    "followed by its numeric value column. A sum over every combination in a complete "
                    "matrix does not need a relation_filter.").lstrip()
-    modeling_plan = _plan_model(
-        {"problem": description, "reference_context": context, "data_catalog": catalog,
-         "scalar_inputs": scalar_inputs},
-        partial(request, system_prompt=MODELING_PLAN_PROMPT),
-    )
-    return generate_formulation(
+    inputs = {"problem": description, "reference_context": context, "data_catalog": catalog,
+              "scalar_inputs": scalar_inputs}
+    modeling_plan = _plan_model(inputs, partial(request, system_prompt=MODELING_PLAN_PROMPT))
+    problem, model = generate_formulation(
         description, data_sources=sources, catalog=catalog, context=context,
         modeling_plan=modeling_plan, scalar_inputs=scalar_inputs,
         request=lambda prompt: _canonicalize_ollama_draft(request(prompt), catalog),
+        review_request=request if review_formulation else None,
+        on_discrepancies=on_discrepancies,
     )
+    if not review_objective:
+        return problem, model
+    try:
+        return review_and_repair_objective(
+            problem, model, inputs={**inputs, "modeling_plan": modeling_plan}, request=request,
+        )
+    except ObjectiveClarificationRequired as error:
+        raise ClarificationRequired(str(error)) from error
