@@ -1,0 +1,4 @@
+langchain-chroma>=1,<2
+langchain-ollama>=1,<2
+langchain-text-splitters>=1,<2
+pypdf>=6,<7

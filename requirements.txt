@@ -2,3 +2,5 @@ pydantic>=2,<3
 pandas>=2,<4
 pyomo>=6.10,<7
 highspy>=1.12,<2
+# Fallback HiGHS build when highspy cannot load (e.g. blocked by Windows Smart App Control).
+scipy>=1.11,<2

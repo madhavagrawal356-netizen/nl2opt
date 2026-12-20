@@ -10,7 +10,7 @@ FORMULATION_EXAMPLES = [
             "problem_type": "MILP",
             "sets": [],
             "parameters": [],
-            "variables": [{"name": "posters", "index_sets": [], "domain": "nonnegative_integer"}],
+            "variables": [{"name": "posters", "description": "number of posters to print", "index_sets": [], "domain": "nonnegative_integer"}],
             "objective": {
                 "sense": "maximize",
                 "expression": {
@@ -52,7 +52,7 @@ FORMULATION_EXAMPLES = [
                 "name": "appeal", "index_sets": ["items"],
                 "data_source": "stock", "data_columns": ["item", "appeal"],
             }],
-            "variables": [{"name": "display", "index_sets": ["items"], "domain": "binary"}],
+            "variables": [{"name": "display", "description": "1 if the item is displayed", "index_sets": ["items"], "domain": "binary"}],
             "relations": [{
                 "name": "has_theme", "index_sets": ["items", "theme_ids"],
                 "data_source": "themes", "data_columns": ["item", "theme"],

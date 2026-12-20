@@ -17,6 +17,69 @@ MAPPING = {
 
 
 class WideTableTest(unittest.TestCase):
+    def test_headers_matching_a_companion_dimension_need_no_model_call(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            matrix = directory / "matrix.csv"
+            markets = directory / "markets.csv"
+            matrix.write_text("item,M1,M2\n01,2,3\n02,4,5\n", encoding="utf-8")
+            markets.write_text("market_id,target\nM1,3\nM2,5\n", encoding="utf-8")
+            paths = {"matrix": matrix, "markets": markets}
+            catalog = [{"name": "matrix", "columns": ["item", "M1", "M2"]},
+                       {"name": "markets", "columns": ["market_id", "target"]}]
+
+            def request(_):
+                self.fail("An exactly matched matrix should not need a model call.")
+
+            prepared, notes = prepare_wide_tables(
+                "Use the market matrix.", paths, catalog, "", request=request, directory=directory / "prepared",
+                infer_from_tables=True,
+            )
+            self.assertEqual(prepared["markets"], markets)
+            self.assertEqual(json.loads(notes)[0]["parameter_data_columns"], ["item", "market_id", "matrix"])
+            self.assertEqual(prepared["matrix"].read_text(encoding="utf-8"),
+                             "item,market_id,matrix\n01,M1,2\n02,M1,4\n01,M2,3\n02,M2,5\n")
+
+            attributes = directory / "attributes.csv"
+            attributes.write_text("item,stock,priority\n01,2,3\n02,4,5\n", encoding="utf-8")
+            paths["attributes"] = attributes
+            catalog.append({"name": "attributes", "columns": ["item", "stock", "priority"]})
+            calls = []
+
+            def redundant_mapping(prompt):
+                calls.append(json.loads(prompt))
+                return json.dumps({"unpivot": [MAPPING], "unchanged": ["attributes"]})
+
+            again, _ = prepare_wide_tables(
+                "Use the market matrix.", paths, catalog, "", request=redundant_mapping,
+                directory=directory / "prepared", infer_from_tables=True,
+            )
+            self.assertEqual(again["matrix"], prepared["matrix"])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["eligible_sources"], ["attributes"])
+
+    def test_missing_cells_are_not_assumed_to_be_dense_coefficients(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            matrix = directory / "matrix.csv"
+            markets = directory / "markets.csv"
+            matrix.write_text("item,M1,M2\n01,2,\n02,4,5\n", encoding="utf-8")
+            markets.write_text("market_id,target\nM1,3\nM2,5\n", encoding="utf-8")
+            paths = {"matrix": matrix, "markets": markets}
+            catalog = [{"name": "matrix", "columns": ["item", "M1", "M2"]},
+                       {"name": "markets", "columns": ["market_id", "target"]}]
+
+            def request(prompt):
+                self.assertEqual(json.loads(prompt)["eligible_sources"], ["matrix"])
+                return '{"unpivot": [], "unchanged": ["matrix"]}'
+
+            prepared, notes = prepare_wide_tables(
+                "Use only available entries.", paths, catalog, "", request=request,
+                directory=directory / "prepared", infer_from_tables=True,
+            )
+            self.assertEqual(prepared, paths)
+            self.assertEqual(notes, "")
+
     def test_planned_matrix_is_persisted_and_compiles_with_original_schema(self):
         expression = {
             "type": "sum", "index_set": "markets", "index": "m",

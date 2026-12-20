@@ -29,6 +29,9 @@ class ParameterDefinition(FormulationModel):
 
 class VariableDefinition(FormulationModel):
     name: str
+    # The decision each variable represents, in the request's words, so that
+    # reviewers can check coefficient associations for terse names such as x and y.
+    description: str = Field(default="", max_length=160)
     index_sets: list[str] = Field(default_factory=list)
     domain: Literal["real", "nonnegative_real", "integer", "nonnegative_integer", "binary"]
 
@@ -62,11 +65,29 @@ class BinaryExpression(FormulationModel):
     right: "Expression"
 
 
+class IndexTerm(FormulationModel):
+    """A set member in a condition: a bound alias, or a literal label such as '3' or 'boat'."""
+    type: Literal["index"] = "index"
+    name: str
+
+
+class IndexCondition(FormulationModel):
+    """A test on indices and data, decided before solving: i != j, t > 1, target[e] == n.
+
+    A label that reads as a number compares as that number.
+    """
+    operator: Literal["==", "!=", "<", "<=", ">", ">="]
+    left: "ConditionTerm"
+    right: "ConditionTerm"
+
+
 class SumExpression(FormulationModel):
     type: Literal["sum"] = "sum"
     index_set: str
     index: str
     relation_filter: RelationFilter | None = None
+    # Every condition must hold for a member to be summed.
+    conditions: list[IndexCondition] = Field(default_factory=list)
     expression: "Expression"
 
 
@@ -81,7 +102,12 @@ Expression = Annotated[
     Constant | ParameterRef | VariableRef | BinaryExpression | SumExpression | ComparisonExpression,
     Field(discriminator="type"),
 ]
+ConditionTerm = Annotated[
+    Constant | ParameterRef | IndexTerm | BinaryExpression,
+    Field(discriminator="type"),
+]
 BinaryExpression.model_rebuild()
+IndexCondition.model_rebuild()
 SumExpression.model_rebuild()
 ComparisonExpression.model_rebuild()
 
@@ -95,6 +121,8 @@ class Constraint(FormulationModel):
     name: str
     index_sets: list[str] = Field(default_factory=list)
     indices: list[str] = Field(default_factory=list)
+    # A row exists only for index combinations where every condition holds.
+    conditions: list[IndexCondition] = Field(default_factory=list)
     expression: ComparisonExpression
 
 

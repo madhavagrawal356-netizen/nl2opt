@@ -20,6 +20,7 @@ from .solver import solve_model
 
 REL_TOL = 1e-4
 ABS_TOL = 1e-6
+DEFAULT_SPLIT_FILE = Path(__file__).resolve().parents[1] / "benchmarks" / "miplib_nl_split.json"
 
 
 def instance_inputs(directory, instance):
@@ -43,6 +44,13 @@ def instance_inputs(directory, instance):
         ensure_ascii=False,
     )
     return description, paths, context
+
+
+def relaxed_model(model):
+    """A copy with integrality dropped: binaries become [0, 1], integers reals."""
+    relaxed = model.clone()
+    pyo.TransformationFactory("core.relax_integer_vars").apply_to(relaxed)
+    return relaxed
 
 
 def compare_result(reference, solution):
@@ -92,6 +100,7 @@ def evaluate(path, *, model_name, time_limit, request_timeout, output_dir,
             review_objective=review_objective,
             review_formulation=review_formulation,
             on_discrepancies=lambda findings: record.update(review_findings=findings),
+            on_unresolved=lambda message: record.update(review_warning=message),
         )
         record["formulation_seconds"] = round(monotonic() - started, 3)
         record["formulation"] = portable_formulation(problem, output_dir)
@@ -111,12 +120,26 @@ def evaluate(path, *, model_name, time_limit, request_timeout, output_dir,
             absolute_error=error,
             solve_seconds=round(monotonic() - solver_started, 3),
         )
+        if score in ("objective_mismatch", "status_mismatch", "solver_inconclusive"):
+            # Some references are LP relaxations of models the text states with yes/no
+            # decisions. A diagnostic only: the result above stays the score.
+            relaxed = solve_model(relaxed_model(model), time_limit=time_limit)
+            record["relaxed_result"], _ = compare_result(record["reference"], relaxed)
     except ClarificationRequired as error:
         record.update(result="clarification", detail=str(error))
     except ObjectiveReviewError as error:
         record.update(result="objective_review_rejected", detail=str(error))
     except FormulationReviewError as error:
         record.update(result="formulation_review_rejected", detail=str(error))
+        if error.unreviewed is not None:
+            # Still a rejection; also record what the draft the reviewer
+            # rejected would have scored, to measure the gate's false alarms.
+            try:
+                solution = solve_model(error.unreviewed[1], time_limit=time_limit)
+                score, _ = compare_result(record["reference"], solution)
+                record.update(unreviewed_result=score, unreviewed_objective=solution["objective"])
+            except Exception as solve_error:
+                record["unreviewed_result"] = f"solver_error: {solve_error}"
     except Exception as error:
         result = f"{stage}_error"
         if stage == "formulation" and isinstance(error, RuntimeError):
@@ -133,6 +156,10 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--instances", nargs="+", help="Benchmark folder names to evaluate.")
     selection.add_argument("--all", action="store_true", help="Evaluate every available instance.")
+    selection.add_argument("--split", choices=("dev", "test"),
+                           help="Evaluate a named split from --split-file (tune on dev; run test at milestones).")
+    parser.add_argument("--split-file", type=Path, default=DEFAULT_SPLIT_FILE,
+                        help="JSON file with dev and test instance lists (default: %(default)s).")
     parser.add_argument("--model", help="Local Ollama model tag; overrides OLLAMA_MODEL.")
     review = parser.add_mutually_exclusive_group()
     review.add_argument("--review-objective", action="store_true", help="Check and, if needed, repair the objective.")
@@ -155,7 +182,12 @@ def main(argv=None):
     available = {path.parent.name: path for path in sorted(dataset.glob("*/instance.json"))}
     if not available:
         parser.error(f"No instance.json files found under {dataset}")
-    selected = list(available) if args.all else list(dict.fromkeys(args.instances))
+    if args.split:
+        split = json.loads(args.split_file.read_text(encoding="utf-8"))
+        selected = list(dict.fromkeys(split[args.split]))
+        args.dataset_revision = args.dataset_revision or split.get("revision")
+    else:
+        selected = list(available) if args.all else list(dict.fromkeys(args.instances))
     missing = set(selected) - available.keys()
     if missing:
         parser.error(f"Instances not found: {', '.join(sorted(missing))}")
@@ -171,6 +203,7 @@ def main(argv=None):
         "model": model_name,
         "review_objective": args.review_objective,
         "review_formulation": args.review_formulation,
+        "split": args.split,
         "time_limit_seconds": args.time_limit,
         "request_timeout_seconds": args.request_timeout,
         "relative_tolerance": REL_TOL,

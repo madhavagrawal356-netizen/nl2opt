@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.compiler import PyomoCompiler
+from src.data_symbols import DATA_SYMBOLS_NOTE
 from src.formulation_examples import FORMULATION_EXAMPLES
 from src.parser import (
     MODELING_PLAN_PROMPT,
@@ -13,6 +14,8 @@ from src.parser import (
     ClarificationRequired,
     OLLAMA_REQUEST_TIMEOUT,
     _canonicalize_ollama_draft,
+    draft_response_format,
+    draft_schema,
     generate_formulation,
     generate_with_model,
 )
@@ -195,11 +198,12 @@ class OptimizationWorkflowTest(unittest.TestCase):
             planning = json.loads(connection.request.call_args_list[0].args[2])["messages"]
             self.assertEqual(planning[0], {"role": "system", "content": MODELING_PLAN_PROMPT})
             self.assertEqual(json.loads(planning[1]["content"])["scalar_inputs"], {"settings": {"limit": 2.5}})
+            self.assertEqual(json.loads(connection.request.call_args_list[0].args[2])["format"], "json")
             method, route, body, headers = connection.request.call_args.args
             self.assertEqual((method, route), ("POST", "/api/chat"))
             self.assertNotIn("Authorization", headers)
             payload = json.loads(body)
-            self.assertEqual(payload["format"], "json")
+            self.assertEqual(payload["format"], draft_response_format(compact=False, declared_data=True))
             instructions, user = payload["messages"]
             self.assertEqual(instructions, {"role": "system", "content": SYSTEM_PROMPT})
             self.assertEqual(user["role"], "user")
@@ -209,10 +213,16 @@ class OptimizationWorkflowTest(unittest.TestCase):
                 "data_catalog": [{
                     "name": "limits", "path": "limits.csv", "format": "csv", "columns": ["capacity", "note"],
                 }],
-                "formulation_examples": FORMULATION_EXAMPLES,
-                "formulation_schema": OptimizationProblem.model_json_schema(),
+                # File-binding examples contradict generated declarations.
+                "formulation_examples": FORMULATION_EXAMPLES[:1],
+                "formulation_schema": draft_schema(declared_data=True),
                 "modeling_plan": plan,
                 "scalar_inputs": {"settings": {"limit": 2.5}},
+                "data_symbols": {
+                    "note": DATA_SYMBOLS_NOTE,
+                    "parameters": {"capacity": {"index_sets": [], "source": "limits.capacity"},
+                                   "limit": {"index_sets": [], "value": 2.5}},
+                },
             })
             self.assertNotIn("private-row-value", user["content"])
             self.assertNotIn(path.name, user["content"])

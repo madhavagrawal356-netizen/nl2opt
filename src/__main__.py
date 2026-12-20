@@ -49,7 +49,10 @@ def main(argv=None):
         help="Headerless CSV of scalar key,value pairs.",
     )
     formulate.add_argument("--context", type=Path, help="Optional UTF-8 reference text.")
+    formulate.add_argument("--rag", type=Path, action="append", default=[], metavar="DOCUMENT",
+                           help="Retrieve relevant passages from a local .txt, .md, or .pdf file; repeat for multiple files.")
     formulate.add_argument("--model", help="Local Ollama model tag; overrides OLLAMA_MODEL.")
+    formulate.add_argument("--generator-model", help="Optional local tag for drafts only; leaves planning and review unchanged.")
     formulate.add_argument("--request-timeout", type=float, metavar="SECONDS", help="Model request timeout.")
     formulate.add_argument("--output", type=Path, help="Save the formulation JSON.")
     formulate.add_argument("--solve", action="store_true", help="Also solve the generated formulation.")
@@ -57,6 +60,13 @@ def main(argv=None):
     review.add_argument("--review-objective", action="store_true", help="Check and, if needed, repair the objective.")
     review.add_argument("--review-formulation", action="store_true", help="Diagnose and review the full formulation.")
     formulate.add_argument("--time-limit", type=float, metavar="SECONDS", help="Solver time limit with --solve.")
+    formulate.add_argument("--samples", type=int, default=1, metavar="N",
+                           help="Sample N formulations, solve each, and keep the majority outcome.")
+    thinking = formulate.add_mutually_exclusive_group()
+    thinking.add_argument("--think", dest="think", action="store_true", default=None,
+                          help="Let a reasoning model (such as qwen3) think before answering.")
+    thinking.add_argument("--no-think", dest="think", action="store_false",
+                          help="Ask a reasoning model to answer directly.")
 
     args = parser.parse_args(argv)
     try:
@@ -84,12 +94,17 @@ def main(argv=None):
                 description_text = Path(args.file).read_text(encoding="utf-8-sig")
             context = args.context.read_text(encoding="utf-8-sig") if args.context else ""
             base_dir = args.output.resolve().parent if args.output else Path.cwd()
-            try:
-                problem, model = generate_with_model(
+            if args.samples < 1:
+                raise ValueError("--samples must be at least 1.")
+
+            def generate(*, temperature=0, seed=None):
+                return generate_with_model(
                     description_text,
                     paths=paths,
                     context=context,
+                    rag_paths=args.rag,
                     model_name=args.model,
+                    generator_model_name=args.generator_model,
                     request_timeout=args.request_timeout,
                     prepared_dir=base_dir / ".nl2opt-data",
                     key_value_paths=key_value_paths,
@@ -98,7 +113,22 @@ def main(argv=None):
                     on_discrepancies=lambda findings: print(
                         "Formulation review requested a revision: " + json.dumps(findings), file=sys.stderr,
                     ),
+                    on_unresolved=lambda message: print(
+                        "Warning: solving the last compiled draft despite review findings. " + message,
+                        file=sys.stderr,
+                    ),
+                    think=args.think, temperature=temperature, seed=seed,
                 )
+
+            try:
+                if args.samples > 1:
+                    from .consensus import formulate_by_vote
+
+                    problem, model, _, votes = formulate_by_vote(generate, samples=args.samples,
+                                                                 time_limit=args.time_limit)
+                    print("Sample outcomes: " + json.dumps(votes), file=sys.stderr)
+                else:
+                    problem, model = generate()
             except ClarificationRequired as error:
                 print(json.dumps({"clarification": str(error)}, indent=2))
                 return 2
