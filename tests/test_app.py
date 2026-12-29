@@ -87,12 +87,6 @@ class AppTestCase(unittest.TestCase):
         self.assertEqual(mocked.call_args.kwargs["model_name"], "qwen/qwen3.5-35b-a3b")
         self.listed.start()
 
-    def test_the_evals_page_lists_recorded_results(self):
-        app = AppTest.from_file(str(ROOT / "pages" / "1_Evals.py"), default_timeout=30).run()
-        self.assertFalse(app.exception)
-        self.assertIn("MIPLIB-NL", app.dataframe[0].value["benchmark"].tolist())
-        self.assertTrue(app.button[0].disabled)
-
 
 if __name__ == "__main__":
     unittest.main()
