@@ -6,7 +6,7 @@ NL2Opt has a language model write the formulation, then validates and compiles i
 
 With the open-weight Qwen3 8B model running on a laptop, NL2Opt solves **76.3%** of the held-out test problems in the [NL4Opt](https://arxiv.org/abs/2303.08233) benchmark correctly.
 
-[Web app](#use-the-web-app) · [Run it locally](#run-it-locally) · [How it works](#how-it-works) · [Results](#results) · [Docs](#documentation)
+**[Try it in your browser](https://nl2opt-mk5mjmfpbpkpsdsxnjh4ma.streamlit.app/)** · [Run it locally](#run-it-locally) · [How it works](#how-it-works) · [Results](#results) · [Docs](#documentation)
 
 ## Example
 
@@ -35,6 +35,8 @@ HiGHS solved it to optimality: **400 dollars a day**, with 4 full-time staff and
 - **Reference documents.** On the command line, NL2Opt can retrieve passages from PDF, text, or Markdown documents.
 
 ## Use the web app
+
+Open [the web app](https://nl2opt-mk5mjmfpbpkpsdsxnjh4ma.streamlit.app/). It needs your own API key from a model host; nothing to install.
 
 1. Get an API key from a model host, such as [OpenRouter](https://openrouter.ai).
 2. In the sidebar, choose the host and paste your key. The app lists the host's models, Qwen first, and preselects `qwen/qwen3.5-35b-a3b` when it is available.
