@@ -1,0 +1,11 @@
+[server]
+# Per-file limit for uploads, in MB; src/guardrails.py also checks size and rows.
+maxUploadSize = 5
+
+[client]
+# Show users a short message instead of a traceback with server paths.
+showErrorDetails = "none"
+toolbarMode = "viewer"
+
+[browser]
+gatherUsageStats = false

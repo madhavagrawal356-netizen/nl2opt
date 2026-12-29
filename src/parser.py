@@ -754,17 +754,9 @@ def _request_ollama(prompt, *, model_name, timeout, system_prompt=SYSTEM_PROMPT,
     options = {"num_ctx": 16384 if long_context else 8192, "temperature": temperature}
     if seed is not None:
         options["seed"] = seed
-    response_format = "json"
-    if system_prompt == SYSTEM_PROMPT:
-        compact = '"compact_expression_syntax":' in prompt
-        response_format = draft_response_format(compact, allow_clarification=RETRY_INSTRUCTION not in prompt,
-                                                declared_data='"data_symbols":' in prompt)
-        options["num_predict"] = COMPACT_DRAFT_TOKEN_LIMIT if compact else TYPED_DRAFT_TOKEN_LIMIT
-        if long_context:
-            options["num_predict"] *= 2
-    elif system_prompt in REPLY_SCHEMAS:
-        response_format = REPLY_SCHEMAS[system_prompt]
-        options["num_predict"] = HELPER_TOKEN_LIMIT
+    response_format, token_limit = _reply_settings(prompt, system_prompt, long_context)
+    if token_limit is not None:
+        options["num_predict"] = token_limit
     if think and "num_predict" in options:
         # Reasoning tokens count against the generation limit.
         options["num_predict"] += THINKING_TOKEN_ALLOWANCE
@@ -788,6 +780,39 @@ def _request_ollama(prompt, *, model_name, timeout, system_prompt=SYSTEM_PROMPT,
 
     # Some older reasoning-model templates inline thinking before the JSON.
     return re.sub(r"^\s*<think>.*?</think>\s*", "", content, count=1, flags=re.DOTALL)
+
+
+def _reply_settings(prompt, system_prompt, long_context):
+    """The JSON schema (or "json") a reply must follow and its token budget (None: no cap)."""
+    if system_prompt == SYSTEM_PROMPT:
+        compact = '"compact_expression_syntax":' in prompt
+        response_format = draft_response_format(compact, allow_clarification=RETRY_INSTRUCTION not in prompt,
+                                                declared_data='"data_symbols":' in prompt)
+        limit = COMPACT_DRAFT_TOKEN_LIMIT if compact else TYPED_DRAFT_TOKEN_LIMIT
+        return response_format, 2 * limit if long_context else limit
+    if system_prompt in REPLY_SCHEMAS:
+        return REPLY_SCHEMAS[system_prompt], HELPER_TOKEN_LIMIT
+    return "json", None
+
+
+def _request_hosted(prompt, *, endpoint, model_name, timeout, system_prompt=SYSTEM_PROMPT, think=None,
+                    temperature=0, seed=None):
+    """One chat request to an OpenAI-compatible host with the caller's own key (see providers)."""
+    from .providers import chat_completion
+
+    # Hosted models are not limited to an 8K context; give drafts the long budget.
+    response_format, token_limit = _reply_settings(prompt, system_prompt, long_context=True)
+    content = chat_completion(endpoint, model=model_name, system_prompt=system_prompt, prompt=prompt,
+                              timeout=timeout, temperature=temperature, seed=seed, max_tokens=token_limit,
+                              response_format=response_format)
+    return _strip_wrappers(content)
+
+
+def _strip_wrappers(content):
+    """Remove inline reasoning and a Markdown code fence around a JSON reply."""
+    content = re.sub(r"^\s*<think>.*?</think>\s*", "", content, count=1, flags=re.DOTALL)
+    fenced = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", content, flags=re.DOTALL)
+    return fenced.group(1) if fenced else content
 
 
 class OllamaServerError(RuntimeError):
@@ -826,22 +851,28 @@ def generate_with_model(
     description, *, paths, context="", model_name=None, request_timeout=None, prepared_dir=None,
     key_value_paths=None, review_objective=False, review_formulation=False, on_discrepancies=None,
     generator_model_name=None, rag_paths=(), declare_data=True, think=None, temperature=0, seed=None,
-    on_unresolved=None,
+    on_unresolved=None, endpoint=None,
 ):
     """Plan, draft, validate and (optionally) review one formulation.
 
     temperature and seed vary only planning and drafting, for sampling several
-    candidates; table preparation and review stay deterministic.
+    candidates; table preparation and review stay deterministic. With endpoint
+    (a providers.HostedEndpoint), every request goes to that OpenAI-compatible
+    host and model_name is the host's model id; otherwise to local Ollama.
     """
     if not description.strip():
         raise ValueError("Provide a nonempty optimization problem description.")
     if review_objective and review_formulation:
         raise ValueError("Choose either objective review or whole-formulation review, not both.")
-    model_name = select_model(model_name)
+    if endpoint is not None and not (model_name or "").strip():
+        raise ValueError("Enter the hosted model id.")
+    model_name = model_name.strip() if endpoint is not None else select_model(model_name)
     key_value_paths = key_value_paths or {}
     if paths.keys() & key_value_paths.keys():
         raise ValueError("Do not register the same name as both a table and a key-value input.")
     timeout = request_timeout or OLLAMA_REQUEST_TIMEOUT
+    if rag_paths and endpoint is not None:
+        raise ValueError("Document retrieval embeds with local Ollama; pass reference text as context instead.")
     if rag_paths:
         from .retrieval import retrieve_context
 
@@ -849,9 +880,12 @@ def generate_with_model(
         context = f"{context}\n\n{retrieved}" if context else retrieved
     scalar_inputs = {name: read_scalar_table(path) for name, path in key_value_paths.items()}
     sources, catalog = _source_catalog(paths)
-    request = partial(
-        _request_ollama, model_name=model_name, timeout=timeout, think=default_think(model_name, think),
-    )
+    if endpoint is not None:
+        request = partial(_request_hosted, endpoint=endpoint, model_name=model_name, timeout=timeout)
+    else:
+        request = partial(
+            _request_ollama, model_name=model_name, timeout=timeout, think=default_think(model_name, think),
+        )
     sample_request = partial(request, temperature=temperature, seed=seed) if temperature else request
     prepared_paths, note = prepare_wide_tables(
         description, paths, catalog, context,

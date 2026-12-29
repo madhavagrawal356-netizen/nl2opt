@@ -97,6 +97,67 @@ ollama pull nomic-embed-text
 
 The problem can come from `--text` or `--file`. Omit `--data` if the problem supplies its own data; omit `--rag` to skip retrieval and its dependencies. Use a text-layer PDF or an extracted text file for scanned documents. LangChain splits the supplied documents, local Ollama embeds them, and an in-memory Chroma collection retrieves up to four passages for that request. It passes excerpts with source filenames and PDF page numbers into planning, formulation, and any enabled review. CSV/JSON datasets still go through the compiler, not the vector store. The existing on-disk Chroma database is neither queried nor changed.
 
+## Web app
+
+[streamlit_app.py](./streamlit_app.py) is a web front end. Users describe a problem, optionally upload CSV or JSON tables, and get the algebra, the solution, and a downloadable formulation. The Evals page shows the recorded benchmark results and runs the built-in eval set with the chosen model.
+
+```powershell
+.\.venv-nl2opt\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv-nl2opt\Scripts\python.exe -m streamlit run streamlit_app.py
+```
+
+Two kinds of model are available in the sidebar:
+
+- **Hosted API, with the user's own key**: any OpenAI-compatible chat API. OpenRouter, Together AI and Groq are presets, and any other base URL works. The user enters the host's model id and their key. The key stays in that browser session on the server and goes only to the chosen host. It is not stored, logged, or shown in errors. Requests ask for the same JSON schemas as with Ollama, and fall back to plain JSON mode on hosts that reject schemas.
+- **Local Ollama**: listed when an Ollama server runs on the same machine. It never appears on a cloud host.
+
+Once a key is entered, the app reads the host's model list and offers a dropdown, filtered to Qwen models by default. It preselects `qwen/qwen3.5-35b-a3b` when the host lists it. This lets visitors use the same open-weight Qwen models as the local benchmarks without running them. In OpenRouter's catalog on 2026-12-29, that model cost $0.14 per million input tokens and $1.00 per million output tokens, so one formulate-and-solve run costs well under a cent. Other open Qwen models are listed too, such as `qwen/qwen3.5-9b`, `qwen/qwen3-14b`, `qwen/qwen3-32b` and `qwen/qwen3-30b-a3b`. Some Qwen models on these hosts, such as the `plus`, `flash` and `max` variants, are proprietary API models rather than open weights. Hosted runs have not been benchmarked; the scores below come from local Ollama.
+
+### Deploy on Streamlit Community Cloud
+
+1. Push this repository to GitHub.
+2. At [share.streamlit.io](https://share.streamlit.io), choose **Create app**, then this repository, branch `main`, and main file `streamlit_app.py`. Under advanced settings, choose Python 3.12.
+3. No secrets are needed, because each user brings their own key. Do not put a shared key in the app's secrets unless you mean to pay for every visitor.
+
+Streamlit Cloud installs [requirements.txt](./requirements.txt) on Linux, where `highspy` loads normally. [.streamlit/config.toml](./.streamlit/config.toml) caps uploads at 5 MB, hides tracebacks from users, and turns off usage statistics.
+
+### Guardrails
+
+[src/guardrails.py](./src/guardrails.py) and [src/providers.py](./src/providers.py) apply these limits. Each limit is an environment variable, so a private deployment can raise it.
+
+| Guardrail | Default | Variable |
+| --- | --- | --- |
+| Problem text length | 12,000 characters | `NL2OPT_MAX_DESCRIPTION_CHARS` |
+| Uploads | 8 files, CSV or JSON only, 5 MB and 1,000,000 cells each, parsed before use | `NL2OPT_MAX_FILES`, `NL2OPT_MAX_FILE_MB`, `NL2OPT_MAX_TABLE_CELLS` |
+| Model size passed to the solver | 200,000 variables and 200,000 constraints | `NL2OPT_MAX_VARIABLES`, `NL2OPT_MAX_CONSTRAINTS` |
+| Solver time limit | 30 seconds | `NL2OPT_MAX_TIME_LIMIT` |
+| Pace per browser session | 10 seconds between runs, 30 runs per hour | `NL2OPT_MIN_SECONDS_BETWEEN_RUNS`, `NL2OPT_MAX_RUNS_PER_HOUR` |
+| Concurrent runs per server | 2 | `NL2OPT_CONCURRENT_RUNS` |
+| Tokens per model reply | 8,192 (drafts and reviews have smaller caps) | - |
+| Endpoints | HTTPS only; hosts that resolve to private, loopback or link-local addresses are refused, so the server cannot be used to reach its own network | `NL2OPT_ALLOW_LOCAL_ENDPOINTS=1` allows a model on localhost or a LAN |
+
+The model never sees table rows. Its algebra is parsed with `ast` and never executed, and building one model stops after 10 million steps. Findings that review cannot resolve are shown as warnings next to the solution, while the deterministic checks still stop a run.
+
+### Evals
+
+[src/evals.py](./src/evals.py) holds eight short problems with known answers. They cover an LP, a binary selection, a diet, an integer case whose LP relaxation differs (400 against 375), a soft target, an infeasible request, and transportation and assignment problems read from [benchmarks/evals](./benchmarks/evals). [tests/test_evals.py](./tests/test_evals.py) checks every expected answer against an independent Pyomo model. Run the set from the Evals page or from the command line:
+
+```powershell
+.\.venv-nl2opt\Scripts\python.exe -m src.evals --model qwen3:8b
+$env:NL2OPT_API_KEY = "..."; .\.venv-nl2opt\Scripts\python.exe -m src.evals --base-url https://openrouter.ai/api/v1 --model MODEL_ID
+```
+
+The key comes from `NL2OPT_API_KEY` rather than a command-line flag, so it stays out of shell history. The GitHub Actions workflow [tests.yml](./.github/workflows/tests.yml) runs the unit suite on every push. It mocks all model calls, so it needs no key. The MIPLIB-NL and NL4Opt runners below remain the larger benchmarks.
+
+### Use your own fine-tuned model
+
+Choose it as the **drafting model**. Planning and review keep the main model.
+
+- **Locally**: install the pilot from the fine-tuning section below with `ollama create nl2opt-qwen:pilot -f .benchmarks/tuning/Modelfile`, then pick it under *Drafting model*, or pass `--generator-model nl2opt-qwen:pilot` on the command line.
+- **In the cloud**: serve the merged weights behind an OpenAI-compatible endpoint, for example a host that runs custom models or a vLLM server. Then enter that base URL, and the model's id as *Drafting model id*.
+
+The current pilot did not beat its stock base in the held-out test, and that base, Qwen 2.5 Coder 7B, scores below Qwen3 8B. A tuned model worth deploying needs a newer base and a larger corpus.
+
 ## Evaluate on MIPLIB-NL
 
 Point the runner at the [MIPLIB-NL dataset](https://github.com/optsuite/MIPLIB-NL/tree/main/dataset) from a local checkout or a downloaded subset. The runner uses the selected model to formulate each problem and HiGHS to solve it. The model receives the problem description, instance parameters, published data descriptions, and column names, but not the reference objective, reference formulation, or solver script.
